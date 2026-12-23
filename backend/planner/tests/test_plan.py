@@ -104,9 +104,12 @@ class FindRoutesTests(SimpleTestCase):
 
 class ForecastTests(SimpleTestCase):
     def test_wind_is_interpolated_and_rain_covers_the_preceding_hour(self):
+        def at(seconds):
+            return datetime.fromtimestamp(seconds, timezone.utc)
+
         series = weather.HourlySeries(
+            [0, 3600],
             {
-                "time": [0, 3600],
                 "wind_speed_10m": [10, 30],
                 "wind_gusts_10m": [10, 30],
                 "rain": [0, 0.4],
@@ -114,9 +117,14 @@ class ForecastTests(SimpleTestCase):
                 "snowfall": [0, None],
             }
         )
-        self.assertEqual(series.at(1800), Weather(20, 20, 0.5, 0))
-        with self.assertRaises(UpstreamError):
-            series.at(3601)
+        self.assertEqual(series.at(at(1800)), Weather(20, 20, 0.5, 0))
+        with self.assertRaises(weather.ForecastError):
+            series.at(at(3601))
+
+    def test_incomplete_forecasts_are_rejected(self):
+        for hourly in (None, {}, {f: [] for f in weather.FIELDS}):
+            with self.assertRaises(weather.ForecastError):
+                weather.HourlySeries([0], hourly)
 
 
 class RankingTests(SimpleTestCase):
@@ -159,40 +167,42 @@ class PlanApiTests(SimpleTestCase):
         self.snow = 0.0
 
     def get_json(self, url, params, service_name, timeout=30):
-        if service_name == "routing":
-            trips = [
-                fakes.trip(fakes.line(A, B, bend), road) for bend, road in ((0, "I 80"), (2, "I 90"), (-2, "I 70"))
-            ]
-            return {"trip": trips[0], "alternates": [{"trip": t} for t in trips[1:]]}
-        if "hourly" not in params:
-            return {"timezone": "UTC"}
-        cells = zip(params["latitude"].split(","), params["longitude"].split(","))
-        return [
-            {
-                "hourly": fakes.hourly(
-                    params["start_date"],
-                    params["end_date"],
-                    lambda t, w=self.storm(float(a), float(b)): w,
-                    snow=lambda t: self.snow,
-                )
-            }
-            for a, b in cells
-        ]
+        trips = [fakes.trip(fakes.line(A, B, bend), road) for bend, road in ((0, "I 80"), (2, "I 90"), (-2, "I 70"))]
+        return {"trip": trips[0], "alternates": [{"trip": t} for t in trips[1:]]}
 
-    def post(self, **changes):
+    def send(self, path, body):
+        response = self.client.post(path, json.dumps(body), content_type="application/json")
+        return response.status_code, response.json()
+
+    def find_trip(self, **changes):
         body = {
             "origin": {"label": "A", "lat": A[0], "lon": A[1]},
             "destination": {"label": "B", "lat": B[0], "lon": B[1]},
             "departure": self.departure.strftime("%Y-%m-%dT%H:%M"),
+            "timezone": "UTC",
             "load_lb": 20_000,
             "interval_mi": 25,
         } | changes
-        with (
-            mock.patch("planner.routing.get_json", self.get_json),
-            mock.patch("planner.weather.get_json", self.get_json),
-        ):
-            response = self.client.post("/api/plan", json.dumps(body), content_type="application/json")
-        return response.status_code, response.json()
+        with mock.patch("planner.routing.get_json", self.get_json):
+            return self.send("/api/trip", body)
+
+    def forecast(self, trip):
+        """What the browser downloads between the two requests."""
+        return [
+            fakes.hourly(
+                trip["start_date"], trip["end_date"], lambda t, w=self.storm(*p): w, snow=lambda t: self.snow
+            )
+            for p in trip["points"]
+        ]
+
+    def send_forecast(self, trip, hourly):
+        return self.send("/api/plan", {"trip_id": trip["trip_id"], "time": hourly[0]["time"], "hourly": hourly})
+
+    def post(self, **changes):
+        status, trip = self.find_trip(**changes)
+        if status != 200:
+            return status, trip
+        return self.send_forecast(trip, self.forecast(trip))
 
     def test_avoids_the_storm(self):
         status, plan = self.post()
@@ -229,3 +239,18 @@ class PlanApiTests(SimpleTestCase):
         self.assertIn("Interval mi", body["error"])
         past = (self.departure - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
         self.assertEqual(self.post(departure=past)[0], 422)
+        self.assertEqual(self.post(timezone="Mars/Base")[0], 400)
+
+    def test_the_forecast_must_match_the_trip(self):
+        _, trip = self.find_trip()
+        self.assertEqual(self.send_forecast(trip, self.forecast(trip)[1:])[0], 400)
+        status, body = self.send("/api/plan", {"trip_id": "gone", "time": [], "hourly": []})
+        self.assertEqual((status, body["error"]), (422, "This search has expired. Compare the routes again."))
+
+    def test_lookups_stay_within_the_free_tier(self):
+        _, trip = self.find_trip(interval_mi=10)
+        self.assertLessEqual(len(trip["points"]), 600)
+
+    def test_pages_tell_openstreetmap_where_they_come_from(self):
+        response = self.client.get("/api/health")
+        self.assertEqual(response["Referrer-Policy"], "strict-origin-when-cross-origin")

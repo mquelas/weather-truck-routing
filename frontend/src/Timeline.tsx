@@ -16,7 +16,7 @@ interface Props {
 }
 
 export function Timeline({ plan, hour, onHour, playing, onPlaying, showHeatmap, onShowHeatmap }: Props) {
-  const limit = plan.heatmap?.hours ?? 0;
+  const limit = plan.heatmap.hours;
   const current = useRef(hour);
   current.current = hour;
 
@@ -35,7 +35,6 @@ export function Timeline({ plan, hour, onHour, playing, onPlaying, showHeatmap, 
     return () => cancelAnimationFrame(frame);
   }, [playing, limit, onHour, onPlaying]);
 
-  if (!plan.heatmap) return null;
   const time = new Date(Date.parse(plan.departure) + hour * 3_600_000);
   const label = `${moment(time, plan.timezone)}, ${Math.round(hour)} h after departure`;
 

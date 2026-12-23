@@ -1,8 +1,11 @@
 export interface Place {
   label: string;
-  lat?: number;
-  lon?: number;
+  lat: number;
+  lon: number;
 }
+
+/** What the form holds: a picked place, or just the typed text. */
+export type PlaceDraft = Place | { label: string };
 
 export interface Checkpoint {
   mile: number;
@@ -39,22 +42,32 @@ export interface Heatmap {
 }
 
 export interface Plan {
-  origin: Required<Place>;
-  destination: Required<Place>;
+  origin: Place;
+  destination: Place;
   departure: string;
   timezone: string;
   load_lb: number;
   interval_mi: number;
   recommendation: { route_id: number; drivable: boolean; title: string; detail: string };
   routes: Route[];
-  heatmap: Heatmap | null;
+  heatmap: Heatmap;
   warnings: string[];
 }
 
 export interface PlanRequest {
-  origin: Place;
-  destination: Place;
+  origin: PlaceDraft;
+  destination: PlaceDraft;
   departure: string;
   load_lb: number;
   interval_mi: number;
 }
+
+/** Routes found by the server, and the forecasts it needs to rate them. */
+export interface Trip {
+  trip_id: string;
+  points: [number, number][];
+  start_date: string;
+  end_date: string;
+}
+
+export type Hourly = Record<string, (number | null)[]>;

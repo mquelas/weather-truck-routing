@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { PlaceInput } from "./PlaceInput";
-import type { Place, PlanRequest } from "./types";
+import type { PlaceDraft, PlanRequest } from "./types";
 
 const INTERVALS = [10, 25, 50];
 
@@ -11,8 +11,8 @@ function tomorrowMorning(): string {
 }
 
 export function TripForm({ busy, onSubmit }: { busy: boolean; onSubmit: (request: PlanRequest) => void }) {
-  const [origin, setOrigin] = useState<Place>({ label: "Chicago, Illinois, United States", lat: 41.8756, lon: -87.6244 });
-  const [destination, setDestination] = useState<Place>({ label: "Denver, Colorado, United States", lat: 39.7392, lon: -104.9849 });
+  const [origin, setOrigin] = useState<PlaceDraft>({ label: "Chicago, Illinois, United States", lat: 41.8756, lon: -87.6244 });
+  const [destination, setDestination] = useState<PlaceDraft>({ label: "Denver, Colorado, United States", lat: 39.7392, lon: -104.9849 });
   const [departure, setDeparture] = useState(tomorrowMorning);
   const [load, setLoad] = useState("35000");
   const [interval, setInterval] = useState(25);

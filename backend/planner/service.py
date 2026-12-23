@@ -1,16 +1,23 @@
-"""Builds a trip plan: routes, checkpoint weather, recommendation and corridor heatmap."""
+"""Builds a trip plan in two steps, because the browser fetches the forecast in between.
 
+`find_trip` finds the routes and lists the points and dates that need a forecast.
+`build_plan` turns that forecast into risk levels, a recommendation and the corridor heatmap.
+"""
+
+import secrets
 from datetime import timedelta, timezone
 from math import ceil, floor
 from zoneinfo import ZoneInfo
 
+from django.core.cache import cache
+
 from . import routing, weather
 from .geo import simplify
-from .http import UpstreamError
 from .risk import LABELS, Level, assess, severity
 
 HEATMAP_HOURS = 48
 MAX_HEATMAP_CELLS = 220
+TRIP_SECONDS = 15 * 60  # how long the browser has to come back with the forecast
 
 
 class PlanError(Exception):
@@ -144,94 +151,121 @@ def corridor_cells(routes):
     return step, sorted(cells)
 
 
-def _heatmap(routes, departure, load_lb):
-    step, cells = corridor_cells(routes)
-    points = {cell: (round(cell[0] * step, 3), round(cell[1] * step, 3)) for cell in cells}
-    hours = min(HEATMAP_HOURS, int((weather.forecast_limit() - departure).total_seconds() // 3600))
-    end = departure + timedelta(hours=hours)
-    forecast = weather.Forecast(points.values(), departure, end, sizes=(step,))
-    return {
-        "step": step,
-        "hours": hours,
-        "cells": [
-            {
-                "i": cell[0],
-                "j": cell[1],
-                "severity": [
-                    round(severity(forecast.at(point, departure + timedelta(hours=h)), load_lb), 2)
-                    for h in range(hours + 1)
-                ],
-            }
-            for cell, point in points.items()
-        ],
-    }
-
-
-def build_plan(origin, destination, departure_local, load_lb, interval):
+def find_trip(origin, destination, departure_local, zone, load_lb, interval):
     """`departure_local` is a naive datetime in the origin's local time."""
-    start, end = (origin["lat"], origin["lon"]), (destination["lat"], destination["lon"])
-    zone = weather.timezone_at(start)
     departure = departure_local.replace(tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
-    now = weather.forecast_limit() - timedelta(days=weather.FORECAST_DAYS)
-    if departure < now - timedelta(hours=1):
+    limit = weather.forecast_limit()
+    if departure < limit - timedelta(days=weather.FORECAST_DAYS, hours=1):
         raise PlanError("The departure time has already passed at the origin.")
-    if departure > weather.forecast_limit():
+    if departure > limit:
         raise PlanError(f"Forecasts only reach {weather.FORECAST_DAYS} days ahead. Choose an earlier departure.")
 
+    start, end = (origin["lat"], origin["lon"]), (destination["lat"], destination["lon"])
     routes = routing.find_routes(start, end, load_lb)
     if routes[0].distance < 1:
         raise PlanError("Origin and destination are too close together.")
     distinguish_names(routes)
     arrival = departure + timedelta(seconds=max(r.duration for r in routes))
-    if arrival > weather.forecast_limit():
+    if arrival > limit:
         raise PlanError("The trip ends after the forecast window. Choose an earlier departure.")
 
+    # One list of (mile, point, eta) per route.
     stops = []
     for route in routes:
-        for mile in checkpoint_miles(route.distance, interval):
-            point, seconds = route.at_mile(mile)
-            stops.append((route, mile, point, departure + timedelta(seconds=seconds)))
-    forecast = weather.Forecast([s[2] for s in stops], departure, arrival)
+        miles = checkpoint_miles(route.distance, interval)
+        located = [(mile, *route.at_mile(mile)) for mile in miles]
+        stops.append([(mile, point, departure + timedelta(seconds=seconds)) for mile, point, seconds in located])
+    size = weather.cell_size([point for route_stops in stops for _, point, _ in route_stops])
+    step, cells = corridor_cells(routes)
+    cells = {cell: (round(cell[0] * step, 3), round(cell[1] * step, 3)) for cell in cells}
+    hours = min(HEATMAP_HOURS, int((limit - departure).total_seconds() // 3600))
 
-    by_route = {id(route): [] for route in routes}
-    for route, mile, point, eta in stops:
-        conditions = forecast.at(point, eta)
-        level, reasons = assess(conditions, load_lb)
-        by_route[id(route)].append(
-            {
-                "mile": round(mile, 1),
-                "lat": round(point[0], 5),
-                "lon": round(point[1], 5),
-                "eta": eta.isoformat(timespec="seconds"),
-                "wind_mph": round(conditions.wind_mph, 1),
-                "gust_mph": round(conditions.gust_mph, 1),
-                "rain_in_hr": round(conditions.rain_in_hr, 3),
-                "snow_in_hr": round(conditions.snow_in_hr, 3),
-                "level": int(level),
-                "reasons": reasons,
-            }
-        )
-    results = [_summarise(route, i, by_route[id(route)]) for i, route in enumerate(routes)]
+    points = {weather.snap(point, size) for route_stops in stops for _, point, _ in route_stops}
+    points = sorted(points | set(cells.values()))
+    last = max(arrival + timedelta(hours=1), departure + timedelta(hours=hours))
+    trip = {
+        "origin": origin,
+        "destination": destination,
+        "departure": departure,
+        "timezone": zone,
+        "load_lb": load_lb,
+        "interval_mi": interval,
+        "routes": routes,
+        "stops": stops,
+        "size": size,
+        "step": step,
+        "cells": cells,
+        "hours": hours,
+        "points": points,
+    }
+    trip_id = secrets.token_urlsafe(16)
+    cache.set(trip_id, trip, TRIP_SECONDS)
+    return {
+        "trip_id": trip_id,
+        "points": points,
+        "start_date": departure.strftime("%Y-%m-%d"),
+        "end_date": last.strftime("%Y-%m-%d"),
+    }
+
+
+def _checkpoint(mile, point, eta, conditions, load_lb):
+    level, reasons = assess(conditions, load_lb)
+    return {
+        "mile": round(mile, 1),
+        "lat": round(point[0], 5),
+        "lon": round(point[1], 5),
+        "eta": eta.isoformat(timespec="seconds"),
+        "wind_mph": round(conditions.wind_mph, 1),
+        "gust_mph": round(conditions.gust_mph, 1),
+        "rain_in_hr": round(conditions.rain_in_hr, 3),
+        "snow_in_hr": round(conditions.snow_in_hr, 3),
+        "level": int(level),
+        "reasons": reasons,
+    }
+
+
+def _heatmap(trip, forecast):
+    moments = [trip["departure"] + timedelta(hours=h) for h in range(trip["hours"] + 1)]
+    return {
+        "step": trip["step"],
+        "hours": trip["hours"],
+        "cells": [
+            {"i": i, "j": j, "severity": [round(severity(forecast[point].at(m), trip["load_lb"]), 2) for m in moments]}
+            for (i, j), point in trip["cells"].items()
+        ],
+    }
+
+
+def build_plan(trip_id, time, hourly):
+    """`hourly` holds one Open-Meteo forecast per point listed by `find_trip`, in that order.
+
+    They all share the timestamps in `time`.
+    """
+    trip = cache.get(trip_id)
+    if trip is None:
+        raise PlanError("This search has expired. Compare the routes again.")
+    forecast = weather.parse(trip["points"], time, hourly)
+    results = []
+    for i, (route, stops) in enumerate(zip(trip["routes"], trip["stops"])):
+        checkpoints = [
+            _checkpoint(mile, point, eta, forecast[weather.snap(point, trip["size"])].at(eta), trip["load_lb"])
+            for mile, point, eta in stops
+        ]
+        results.append(_summarise(route, i, checkpoints))
 
     warnings = []
     if len(results) < routing.ROUTE_COUNT:
         warnings.append(f"Only {len(results)} sufficiently different route(s) exist for this trip.")
-    try:
-        heatmap = _heatmap(routes, departure, load_lb)
-    except UpstreamError as exc:
-        heatmap = None
-        warnings.append(f"The heatmap is unavailable. {exc}")
-
     return {
-        "origin": origin,
-        "destination": destination,
-        "departure": departure.isoformat(timespec="seconds"),
-        "timezone": zone,
-        "load_lb": load_lb,
-        "interval_mi": interval,
+        "origin": trip["origin"],
+        "destination": trip["destination"],
+        "departure": trip["departure"].isoformat(timespec="seconds"),
+        "timezone": trip["timezone"],
+        "load_lb": trip["load_lb"],
+        "interval_mi": trip["interval_mi"],
         "levels": [LABELS[level] for level in Level],
         "recommendation": recommend(results),
         "routes": results,
-        "heatmap": heatmap,
+        "heatmap": _heatmap(trip, forecast),
         "warnings": warnings,
     }

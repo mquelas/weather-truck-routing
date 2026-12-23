@@ -19,6 +19,10 @@ MIDDLEWARE = [
     "django.middleware.gzip.GZipMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
+# OpenStreetMap refuses map tiles to pages that hide their address, which is Django's default.
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+# A coast-to-coast forecast is about 1 MB. Leave room for longer windows.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 8 * 1024 * 1024
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "DIRS": [], "APP_DIRS": True}]
@@ -33,7 +37,7 @@ WHITENOISE_INDEX_FILE = True
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "OPTIONS": {"MAX_ENTRIES": 5000},
+        "OPTIONS": {"MAX_ENTRIES": 100},
     }
 }
 REST_FRAMEWORK = {
@@ -46,6 +50,4 @@ REST_FRAMEWORK = {
 
 VALHALLA_URL = os.environ.get("VALHALLA_URL", "https://valhalla1.openstreetmap.de")
 OSRM_URL = os.environ.get("OSRM_URL", "https://router.project-osrm.org")
-OPEN_METEO_URL = os.environ.get("OPEN_METEO_URL", "https://api.open-meteo.com/v1/forecast")
-PHOTON_URL = os.environ.get("PHOTON_URL", "https://photon.komoot.io/api/")
 HTTP_USER_AGENT = "weather-aware-truck-routing/1.0"

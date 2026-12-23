@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { duration, shown } from "./format";
 import { riskSegments, truckPosition } from "./geometry";
+import { toPlaces } from "./places";
 import { severityColor } from "./risk";
 import type { Checkpoint } from "./types";
 
@@ -45,4 +46,14 @@ describe("shown", () => {
     expect(shown(0.29, 2)).toBe("0.29");
     expect(shown(0.5, 2)).toBe("0.50");
   });
+});
+
+it("labels places without gaps or repeats", () => {
+  const feature = (properties: object) => ({ properties, geometry: { coordinates: [-96.8, 32.8] } }) as Parameters<typeof toPlaces>[0][0];
+  const dallas = feature({ name: "Dallas", state: "Texas", country: "United States" });
+  const street = feature({ housenumber: "1", street: "Main St", city: "Dallas", state: "Texas" });
+  expect(toPlaces([dallas, dallas, street])).toEqual([
+    { label: "Dallas, Texas, United States", lat: 32.8, lon: -96.8 },
+    { label: "1 Main St, Dallas, Texas", lat: 32.8, lon: -96.8 },
+  ]);
 });

@@ -120,7 +120,7 @@ export function MapView({ plan, selected, onSelect, hour, showHeatmap, focus }: 
   }, [plan, selected, onSelect]);
 
   useEffect(() => {
-    if (!plan?.heatmap || !showHeatmap) return;
+    if (!plan || !showHeatmap) return;
     const layer = new HeatmapLayer(plan.heatmap).addTo(map.current!);
     heatmap.current = layer;
     return () => {

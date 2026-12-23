@@ -1,19 +1,19 @@
 import { useEffect, useId, useState } from "react";
-import { searchPlaces } from "./api";
-import type { Place } from "./types";
+import { searchPlaces } from "./places";
+import type { Place, PlaceDraft } from "./types";
 
 interface Props {
   label: string;
-  value: Place;
-  onChange: (place: Place) => void;
+  value: PlaceDraft;
+  onChange: (place: PlaceDraft) => void;
 }
 
 export function PlaceInput({ label, value, onChange }: Props) {
   const id = useId();
-  const [options, setOptions] = useState<Required<Place>[]>([]);
+  const [options, setOptions] = useState<Place[]>([]);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  const picked = value.lat !== undefined;
+  const picked = "lat" in value;
 
   useEffect(() => {
     if (picked || value.label.trim().length < 3) return setOptions([]);
@@ -24,7 +24,7 @@ export function PlaceInput({ label, value, onChange }: Props) {
           setOptions(places);
           setActive(-1);
         })
-        .catch(() => {}); // Typed text still works: the server resolves it on submit.
+        .catch(() => {}); // Typed text still works: it is resolved on submit.
     }, 250);
     return () => {
       clearTimeout(timer);
@@ -32,7 +32,7 @@ export function PlaceInput({ label, value, onChange }: Props) {
     };
   }, [value.label, picked]);
 
-  const pick = (place: Required<Place>) => {
+  const pick = (place: Place) => {
     onChange(place);
     setOpen(false);
   };

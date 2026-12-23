@@ -30,8 +30,9 @@ Tests: `python manage.py test` in `backend`, `npm test` in `frontend`. They run 
    Routes that share more than 85% of their path are dropped.
 2. **Checkpoints.** Every 10, 25 or 50 miles, plus the destination. The ETA comes from Valhalla's time
    for each maneuver, so city streets and interstates count differently.
-3. **Weather.** Open-Meteo hourly forecast at the checkpoint for its ETA. Wind is interpolated between
-   hours. Rain and snow use the hour that contains the ETA.
+3. **Weather.** The server lists the points and dates it needs, the browser downloads them from
+   Open-Meteo and sends them back. Each checkpoint uses the forecast for its ETA. Wind is
+   interpolated between hours. Rain and snow use the hour that contains the ETA.
 4. **Risk.** The worst of wind, rain and snow sets the level, after applying the load rules.
 5. **Recommendation.** Fewest No Travel miles, then Severe, then High, then lowest average risk, then
    shortest time. If every route has No Travel miles, the app advises against departing.
@@ -42,7 +43,8 @@ Tests: `python manage.py test` in `backend`, `npm test` in `frontend`. They run 
 | --- | --- |
 | `backend/planner/risk.py` | Thresholds and load rules, pure functions |
 | `backend/planner/routing.py` | Three distinct truck routes |
-| `backend/planner/weather.py` | Forecast lookup, batching and cache |
+| `backend/planner/weather.py` | Forecast by place and time |
+| `frontend/src/forecast.ts` | Forecast download, batching and cache |
 | `backend/planner/service.py` | Checkpoints, ranking, corridor grid |
 | `frontend/src/HeatmapLayer.ts` | Canvas heatmap |
 
@@ -55,6 +57,9 @@ Tests: `python manage.py test` in `backend`, `npm test` in `frontend`. They run 
 - **Average risk is compared to one decimal**, so a negligible weather difference does not beat a
   clearly faster route.
 - **The 0-48 hour slider starts at departure**, so the truck marker and the weather share one clock.
+- **The browser calls the weather and place search services.** Their free tiers are counted per IP
+  address, and cloud hosts share theirs with other apps, so calls from the server were refused. All
+  the routing, risk and ranking logic stays in Django.
 - **Departure is in the origin's local time**, whatever the browser's time zone.
 
 ## Limits
